@@ -1,0 +1,71 @@
+==============================================================================
+NUMERICAL PROGRAMMING — PROJECT 1 EXECUTION LOG
+Author: Luka Beradze | Seed: 42
+==============================================================================
+
+[1] BASELINE DATASET SUMMARY
+    Drive duration: 120.0 s | Base sensor rate: 10 Hz (1201 pts)
+    Observed sparse points (30% dropout): 841 pts | Noise std: 0.15 deg
+    Evaluation uniform grid: h = 0.05 s (2401 pts)
+    Saved CSV: C:\Users\lukil\Desktop\Numerical Programming\Numerical_Programming-Computational_Project_1-Luka_Beradze\data\p1_np_beradze_luka_steering_data.csv
+
+[2] INTERPOLATION VERIFICATION & BASELINE COMPARISON
+    Max |Custom Thomas Spline - SciPy Natural Spline| = 3.553e-15 deg
+    Method                   Rel L2 Err    Abs L_inf Err (deg)
+    ----------------------------------------------------------
+    Piecewise Linear            0.02407                1.51852
+    PCHIP (Monotone)            0.02343                1.15165
+    Natural Cubic Spline        0.02543                0.65464
+    Not-a-Knot Spline           0.02546                0.65464
+
+[3] NUMERICAL DIFFERENTIATION (STEERING RATE d(theta)/dt)
+    FD Formula                 Rel L2 Err    Abs L_inf Err (deg/s)
+    --------------------------------------------------------------
+    Forward FD  O(h)              0.29791                  7.95384
+    Central FD  O(h^2)            0.25873                  7.03685
+    Central FD  O(h^4)            0.28976                  8.10062
+
+[4] K-MEANS CLUSTERING RESULTS (24 windows x 5s)
+    L2-norm K-Means Accuracy: 95.83% (23/24) | Cost J = 8.9312
+    L1-norm K-Means Accuracy: 95.83% (23/24) | Cost J = 11.2914
+    Regime                   Mean Max |Angle|    Mean Max |Rate|    Count
+    --------------------------------------------------------------------
+    Cruising (0)                      2.01 deg           4.51 deg/s      7
+    Normal Turning (1)               13.43 deg          10.59 deg/s      9
+    Drowsy/Erratic (2)               12.80 deg          22.92 deg/s      8
+
+[5] SENSITIVITY STUDY 1: PACKET DROPOUT (NOISE-FREE, RELATIVE L2 ERROR)
+     Dropout         Linear          PCHIP   Natural Spline
+    ------------------------------------------------------
+          0%       0.002502       0.000469         0.000014
+         10%       0.004202       0.001000         0.000114
+         20%       0.009885       0.005631         0.000529
+         30%       0.013051       0.007057         0.001396
+         40%       0.041350       0.036071         0.008978
+         50%       0.028841       0.018656         0.012486
+         60%       0.099236       0.093092         0.045388
+
+[6] SENSITIVITY STUDY 2: STEP SIZE h & PRECISION (float64 vs float32)
+    Test point t0 = 82.2 s | Exact analytical rate = 21.152161 deg/s
+    Central FD (float64): Optimal h = 1.00e-05 s | Min abs error = 4.684e-10 deg/s
+    Central FD (float32): Optimal h = 1.00e-02 s | Min abs error = 1.452e-03 deg/s
+    Spline Thomas Solve Rel L2 difference (float64 vs float32): 2.655e-06
+
+[7] SENSITIVITY STUDY 3: SENSOR NOISE PERTURBATION (AT 30% DROPOUT)
+    Noise std (deg)    Angle Rel L2     Rate Rel L2     K-Means Acc
+    --------------------------------------------------------------
+               0.00         0.00140         0.01483           95.8%
+               0.05         0.00863         0.08740           95.8%
+               0.15         0.02543         0.25873           95.8%
+               0.30         0.05074         0.51678           95.8%
+               0.50         0.08449         0.86104           87.5%
+               0.80         0.13513         1.37751           70.8%
+               1.20         0.20265         2.06618           29.2%
+
+[8] GENERATED FILES & EXECUTION TIME
+    Figure 1: C:\Users\lukil\Desktop\Numerical Programming\Numerical_Programming-Computational_Project_1-Luka_Beradze\results\p1_np_beradze_luka_fig1_reconstruction.png
+    Figure 2: C:\Users\lukil\Desktop\Numerical Programming\Numerical_Programming-Computational_Project_1-Luka_Beradze\results\p1_np_beradze_luka_fig2_differentiation.png
+    Figure 3: C:\Users\lukil\Desktop\Numerical Programming\Numerical_Programming-Computational_Project_1-Luka_Beradze\results\p1_np_beradze_luka_fig3_clustering.png
+    Figure 4: C:\Users\lukil\Desktop\Numerical Programming\Numerical_Programming-Computational_Project_1-Luka_Beradze\results\p1_np_beradze_luka_fig4_sensitivity.png
+    Total runtime: 2.19 seconds
+==============================================================================

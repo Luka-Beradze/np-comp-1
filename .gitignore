@@ -1,0 +1,13 @@
+code/.idea/
+code/.venv/
+__pycache__/
+*.py[cod]
+presentation/*.log
+presentation/*.aux
+presentation/*.nav
+presentation/*.out
+presentation/*.snm
+presentation/*.toc
+report/*.log
+report/*.aux
+report/*.out

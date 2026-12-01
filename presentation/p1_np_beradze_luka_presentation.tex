@@ -1,0 +1,269 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usetheme{Madrid}
+\usecolortheme{default}
+\setbeamertemplate{navigation symbols}{}
+
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+% Automatically locate plots whether compiled from presentation/, root, or Overleaf
+\graphicspath{{../results/}{results/}{./}}
+
+\title[Drowsy Driving Detection (NP Project 1)]{Detecting Drowsy and Erratic Driving from Sparse Steering-Wheel Sensor Data}
+\subtitle{Trajectory Reconstruction by Spline Interpolation, Steering Rate by Numerical Differentiation, and K-Means Clustering}
+\author[Luka Beradze]{Luka Beradze}
+\institute[KIU]{Kutaisi International University \\ Numerical Programming — Project 1}
+\date{\today}
+
+\begin{document}
+
+% ==============================================================================
+% SLIDE 1: TITLE SLIDE
+% ==============================================================================
+\begin{frame}
+    \titlepage
+\end{frame}
+
+% ==============================================================================
+% SLIDE 2: CONTEXT, PROBLEM & ANALYTICAL MODEL
+% ==============================================================================
+\begin{frame}{Problem Context and Ground-Truth Steering Model}
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \begin{block}{Applied ADAS Problem}
+                \begin{itemize}
+                    \item Steering angle $\theta(t)$ reveals driver fatigue without costly cameras.
+                    \item \textbf{Challenge:} Cheap OBD-II/CAN sensors suffer from \textbf{30\% packet dropouts} and \textbf{noise} ($\sigma = 0.15^\circ$).
+                    \item \textbf{Goal:} Reconstruct $\theta(t)$, compute angular velocity $\theta'(t)$, and classify driving regimes.
+                \end{itemize}
+            \end{block}
+            \vspace{0.3em}
+            \textbf{Three Regimes (120\,s drive, 24 $\times$ 5\,s windows):}
+            \begin{itemize}
+                \item \textbf{0--40\,s:} Cruising ($|\theta| \le 2^\circ$, $|\theta'| \le 0.4^\circ/\text{s}$)
+                \item \textbf{40--80\,s:} Normal Turning ($w_k \approx 2.0\,\text{s}$)
+                \item \textbf{80--120\,s:} Drowsy Jerks ($w_k \approx 0.35\,\text{s}$)
+            \end{itemize}
+        \end{column}
+        \begin{column}{0.50\textwidth}
+            \begin{block}{Exact $C^\infty$ Analytical Reference}
+                \small
+                \[
+                    \theta(t) = 2\sin(0.2t) + \sum_{k=1}^{16} A_k e^{-\frac{(t-t_k)^2}{2w_k^2}}
+                \]
+                \[
+                    \theta'(t) = 0.4\cos(0.2t) - \sum_{k=1}^{16} A_k \frac{t-t_k}{w_k^2} e^{-\frac{(t-t_k)^2}{2w_k^2}}
+                \]
+            \end{block}
+            \begin{alertblock}{Baseline Simulation (Seed = 42)}
+                \begin{itemize}
+                    \item Base 10\,Hz grid (1201 pts) $\rightarrow$ \textbf{841 observed pts}
+                    \item Reconstructed on uniform $h = 0.05\,\text{s}$ (2401 pts)
+                    \item Runtime: \textbf{2.19\,s} on a standard laptop
+                \end{itemize}
+            \end{alertblock}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 3: NUMERICAL METHODS & COURSE CONCEPTS
+% ==============================================================================
+\begin{frame}{Numerical Pipeline and Course Concepts}
+    \begin{block}{1. Natural Cubic Spline via Custom Thomas Algorithm (Interpolation)}
+        \small
+        Piecewise $C^2$ cubics avoid the Runge phenomenon. Enforcing slope continuity gives a \textbf{strictly diagonally dominant} tridiagonal system ($M_0 = M_N = 0$), solved in \textbf{$O(N)$} without pivoting:
+        \[
+            \frac{h_{i-1}}{6}M_{i-1} + \frac{h_{i-1}+h_i}{3}M_i + \frac{h_i}{6}M_{i+1}
+            = \frac{y_{i+1}-y_i}{h_i} - \frac{y_i-y_{i-1}}{h_{i-1}}.
+        \]
+    \end{block}
+
+    \begin{columns}[T]
+        \begin{column}{0.48\textwidth}
+            \begin{block}{2. Numerical Differentiation}
+                \small
+                Uniform grid ($h=0.05\,\text{s}$) stencils:
+                \begin{itemize}
+                    \item Forward $O(h)$: $(\hat{\theta}_{j+1}-\hat{\theta}_j)/h$
+                    \item Central $O(h^2)$: $(\hat{\theta}_{j+1}-\hat{\theta}_{j-1})/(2h)$
+                    \item Central $O(h^4)$: $(-\hat{\theta}_{j+2}+8\hat{\theta}_{j+1}-8\hat{\theta}_{j-1}+\hat{\theta}_{j-2})/(12h)$
+                \end{itemize}
+            \end{block}
+        \end{column}
+        \begin{column}{0.49\textwidth}
+            \begin{block}{3. Vector Norms \& K-Means Clustering}
+                \small
+                \begin{itemize}
+                    \item \textbf{Features per 5\,s window ($L_\infty$ norm):}
+                    $\mathbf{f}_w = (\|\hat{\theta}|_w\|_\infty,\; \|\hat{\theta}'|_w\|_\infty)$, z-score normalized.
+                    \item \textbf{K-Means ($k=3$):} From-scratch Partition/Update minimizing $J = \sum \|\mathbf{f}_w - \mathbf{z}_{c_w}\|_p$ ($L_2$ \& $L_1$).
+                    \item \textbf{Errors:} Relative $L_2$ and Absolute $L_\infty$ norms.
+                \end{itemize}
+            \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 4: RESULTS 1 — INTERPOLATION & VERIFICATION
+% ==============================================================================
+\begin{frame}{Results 1: Trajectory Reconstruction and Verification}
+    \begin{columns}[c]
+        \begin{column}{0.58\textwidth}
+            \centering
+            \includegraphics[width=\textwidth]{p1_np_beradze_luka_fig1_reconstruction.png}
+        \end{column}
+        \begin{column}{0.40\textwidth}
+            \begin{exampleblock}{Code Verification}
+                \small
+                $\|s_{\text{Thomas}} - s_{\text{SciPy}}\|_\infty = \mathbf{3.553 \times 10^{-15}\text{ deg}}$ \\
+                (agrees to \texttt{float64} machine precision).
+            \end{exampleblock}
+            \vspace{0.3em}
+            \centering
+            \scriptsize
+            \begin{tabular}{lcc}
+                \toprule
+                \textbf{Method} & \textbf{Rel $L_2$} & \textbf{Abs $L_\infty$ ($^\circ$)} \\
+                \midrule
+                Piecewise Linear & 0.02407 & 1.5185 \\
+                PCHIP & \textbf{0.02343} & 1.1517 \\
+                Natural Spline & 0.02543 & \textbf{0.6546} \\
+                Not-a-Knot & 0.02546 & \textbf{0.6546} \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.4em}
+            \raggedright
+            \footnotesize
+            \begin{itemize}
+                \item Cubic spline cuts worst-case peak error ($L_\infty$) by \textbf{2.3$\times$} vs.\ linear.
+                \item Linear/PCHIP clip sharp drowsy peaks; spline tracks curvature smoothly.
+            \end{itemize}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 5: RESULTS 2 — NUMERICAL DIFFERENTIATION
+% ==============================================================================
+\begin{frame}{Results 2: Steering Rate via Numerical Differentiation}
+    \begin{columns}[c]
+        \begin{column}{0.58\textwidth}
+            \centering
+            \includegraphics[width=\textwidth]{p1_np_beradze_luka_fig2_differentiation.png}
+        \end{column}
+        \begin{column}{0.40\textwidth}
+            \centering
+            \scriptsize
+            \begin{tabular}{lcc}
+                \toprule
+                \textbf{FD Stencil} & \textbf{Rel $L_2$} & \textbf{Abs $L_\infty$ ($^\circ$/s)} \\
+                \midrule
+                Forward $O(h)$ & 0.29791 & 7.954 \\
+                Central $O(h^2)$ & \textbf{0.25873} & \textbf{7.037} \\
+                Central $O(h^4)$ & 0.28976 & 8.101 \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.5em}
+            \raggedright
+            \footnotesize
+            \begin{block}{Key Numerical Insights}
+                \begin{itemize}
+                    \item \textbf{Noise Amplification:} Differentiation increases relative $L_2$ error $\sim 10\times$ ($2.54\% \rightarrow 25.87\%$).
+                    \item \textbf{Why $O(h^2)$ beats $O(h^4)$:} Under sensor noise, $O(h^4)$ has larger stencil weight sum ($1.5$ vs.\ $1.0$), amplifying noise 50\% more.
+                    \item Drowsy spikes ($\sim 23^\circ/\text{s}$) remain clearly above the noise floor.
+                \end{itemize}
+            \end{block}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 6: RESULTS 3 — K-MEANS CLUSTERING
+% ==============================================================================
+\begin{frame}{Results 3: K-Means Driving Regime Classification}
+    \begin{columns}[c]
+        \begin{column}{0.54\textwidth}
+            \centering
+            \includegraphics[width=\textwidth]{p1_np_beradze_luka_fig3_clustering.png}
+        \end{column}
+        \begin{column}{0.44\textwidth}
+            \centering
+            \scriptsize
+            \begin{tabular}{lccc}
+                \toprule
+                \textbf{Regime} & \textbf{Max $|\theta|$} & \textbf{Max $|\theta'|$} & \textbf{Cnt} \\
+                \midrule
+                Cruising (0) & $2.01^\circ$ & $4.51^\circ$/s & 7 \\
+                Turning (1) & $13.43^\circ$ & $10.59^\circ$/s & 9 \\
+                Drowsy (2) & $12.80^\circ$ & $\mathbf{22.92^\circ}$/s & 8 \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.5em}
+            \raggedright
+            \footnotesize
+            \begin{exampleblock}{Clustering Performance}
+                \begin{itemize}
+                    \item \textbf{Accuracy: 95.83\% (23/24)} for both $L_2$ ($J=8.93$) and $L_1$ ($J=11.29$) norms.
+                    \item \textbf{100\% recall (8/8)} on drowsy windows!
+                    \item \textbf{Why 23/24?} Window 7 ($[35,40]\,\text{s}$) catches the rising Gaussian tail of the first normal turn at $42.5\,\text{s}$.
+                \end{itemize}
+            \end{exampleblock}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 7: QUANTITATIVE SENSITIVITY & STABILITY ANALYSIS
+% ==============================================================================
+\begin{frame}{Quantitative Sensitivity: Sparsity, Precision, and Noise}
+    \centering
+    \includegraphics[width=0.96\textwidth]{p1_np_beradze_luka_fig4_sensitivity.png}
+    \vspace{0.2em}
+    \footnotesize
+    \begin{columns}[T]
+        \begin{column}{0.32\textwidth}
+            \textbf{(a) Sparsity (Noise-Free):} \\
+            Natural Spline is \textbf{180$\times$} better than linear at 0\% dropout ($1.4\times 10^{-5}$) and \textbf{9.3$\times$} better at 30\%.
+        \end{column}
+        \begin{column}{0.33\textwidth}
+            \textbf{(b) Step $h$ \& Precision:} \\
+            \texttt{float64} $h_{\text{opt}}=10^{-5}$ ($4.68\times 10^{-10}$); \texttt{float32} $h_{\text{opt}}=10^{-2}$ ($1.45\times 10^{-3}$), 100\% cancellation for $h \le 10^{-5}$. Thomas FP32/64 diff: $2.66\times 10^{-6}$.
+        \end{column}
+        \begin{column}{0.32\textwidth}
+            \textbf{(c) Sensor Noise (30\% drop):} \\
+            K-Means holds \textbf{95.8\%} up to $\sigma = 0.30^\circ$; breaks down above $0.50^\circ$ ($29.2\%$ at $1.20^\circ$). \textit{Fix: Gaussian pre-smoothing.}
+        \end{column}
+    \end{columns}
+\end{frame}
+
+% ==============================================================================
+% SLIDE 8: AI USAGE AND TRANSPARENCY (MANDATORY)
+% ==============================================================================
+\begin{frame}{AI Usage and Transparency}
+    \begin{itemize}
+        \item \textbf{AI Tool Used:} Google Gemini (large language model assistant).
+        \item \textbf{AI-Assisted Tasks:}
+            \begin{itemize}
+                \item Brainstorming an original automotive time-series problem without peer overlap.
+                \item Generating initial Python implementations (Thomas-algorithm Natural Cubic Spline, finite-difference stencils, NumPy $K$-Means solver, and Matplotlib figures).
+                \item Structuring and formatting the LaTeX report and Beamer presentation.
+            \end{itemize}
+        \item \textbf{Review, Validation, and Modification:}
+            \begin{itemize}
+                \item Independently executed all scripts locally (deterministic seed \texttt{42}, runtime \textbf{2.19\,s}).
+                \item Verified custom Thomas spline numerically against \texttt{scipy.interpolate.CubicSpline} ($\| \cdot \|_\infty = 3.553 \times 10^{-15}$).
+                \item Verified 4th-order finite-difference stencil signs via Taylor expansion and cross-checked every reported table value against \texttt{results\_log.txt}.
+            \end{itemize}
+        \item \textbf{Limitations and Risks Identified:}
+            \begin{itemize}
+                \item Risk of hallucinated finite-difference signs or interval-indexing bugs if unverified.
+                \item Synthetic Gaussian pulses idealize real steering logs; high-noise real deployment ($\sigma > 0.50^\circ$) requires low-pass pre-smoothing prior to differentiation.
+            \end{itemize}
+    \end{itemize}
+\end{frame}
+
+\end{document}

@@ -1,0 +1,267 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=0.8in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{xcolor}
+
+% Automatically locate plots whether compiled from report/, project root, or Overleaf
+\graphicspath{{../results/}{results/}{./}}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    urlcolor=blue!60!black
+}
+
+\title{\textbf{Detecting Drowsy and Erratic Driving from Sparse Steering-Wheel Sensor Data:} \\
+\large Trajectory Reconstruction by Spline Interpolation, Steering Rate by Numerical Differentiation, and K-Means Clustering}
+\author{Luka Beradze \\ \small Kutaisi International University (KIU) — Numerical Programming, Project 1}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Driver drowsiness is a leading cause of highway accidents and typically manifests as slow lane drift followed by abrupt corrective jerks of the steering wheel. In low-cost vehicle telemetry systems (such as OBD-II Bluetooth loggers), steering-angle measurements suffer from irregular packet dropouts and sensor noise. This project develops a numerical pipeline that (1) reconstructs continuous steering-angle trajectories from sparse, noisy data using a custom $O(n)$ Thomas-algorithm Natural Cubic Spline, (2) estimates steering angular velocity $d\theta/dt$ via finite-difference numerical differentiation, and (3) classifies 5-second driving windows into \textit{Cruising}, \textit{Normal Turning}, and \textit{Drowsy/Erratic} regimes using $K$-Means clustering. Quantitative error and sensitivity analyses against an exact analytical ground-truth drive evaluate the effects of packet dropout (0\%--60\%), step-size $h$ and floating-point precision (\texttt{float64} vs.\ \texttt{float32}), and sensor noise ($\sigma \in [0, 1.2^\circ]$) using $L_2$ and $L_\infty$ vector norms.
+\end{abstract}
+
+% ==============================================================================
+\section{Problem Statement and Motivation}
+Modern Advanced Driver Assistance Systems (ADAS) monitor steering-wheel angle $\theta(t)$ to detect driver fatigue without expensive eye-tracking cameras. While alert highway cruising exhibits small, smooth angle changes and normal cornering exhibits large angles with moderate angular velocities, drowsy driving produces sudden high-velocity micro-corrections.
+
+However, extracting reliable steering rates from inexpensive vehicle sensors presents three numerical challenges:
+\begin{enumerate}
+    \item \textbf{Irregular Sparsity:} Random CAN-bus or wireless packet dropouts produce nonuniform time grids $t_0 < t_1 < \dots < t_N$, preventing direct application of uniform finite-difference stencils.
+    \item \textbf{Noise Amplification in Differentiation:} Numerical differentiation acts as a high-pass filter, amplifying measurement noise $\sigma$ proportionally to $1/h$ as step size $h$ decreases.
+    \item \textbf{Regime Separation:} Steering angle magnitude alone cannot distinguish normal turns from drowsy jerks; accurate derivative estimation is required so clustering can separate regimes in feature space.
+\end{enumerate}
+
+To rigorously measure numerical error and sensitivity against a known reference solution, we design a $C^\infty$-smooth analytical steering trajectory over a $120\,\text{s}$ drive containing three physical regimes.
+
+% ==============================================================================
+\section{Mathematical Model and Synthetic Data Generation}
+We model the true steering wheel angle $\theta(t)$ (in degrees) on $t \in [0, 120]\,\text{s}$ as a gentle baseline road curvature superposed with 16 localized Gaussian maneuvers:
+\begin{equation}
+    \theta(t) = 2.0\sin(0.2t) + \sum_{k=1}^{16} A_k \exp\!\left(-\frac{(t - t_k)^2}{2w_k^2}\right),
+    \label{eq:theta}
+\end{equation}
+whose exact analytical steering angular velocity (rate, in deg/s) is known in closed form:
+\begin{equation}
+    \theta'(t) = 0.4\cos(0.2t) - \sum_{k=1}^{16} A_k \frac{t - t_k}{w_k^2} \exp\!\left(-\frac{(t - t_k)^2}{2w_k^2}\right).
+    \label{eq:rate}
+\end{equation}
+The drive is partitioned into 24 non-overlapping 5-second windows spanning three regimes:
+\begin{itemize}
+    \item \textbf{Regime 0 — Highway Cruising ($0$--$40\,\text{s}$, 8 windows):} Only the gentle baseline sway $2.0\sin(0.2t)$ acts ($|\theta| \le 2^\circ$, $|\theta'| \le 0.4\,\text{deg/s}$).
+    \item \textbf{Regime 1 — Normal Turning ($40$--$80\,\text{s}$, 8 windows):} Eight broad Gaussian turns ($|A_k| \in [13.0^\circ, 17.0^\circ]$, $w_k \in [1.8, 2.2]\,\text{s}$) yielding large angles but moderate steering rates ($\sim 4$--$10\,\text{deg/s}$).
+    \item \textbf{Regime 2 — Drowsy/Erratic Corrections ($80$--$120\,\text{s}$, 8 windows):} Eight narrow corrective jerks ($|A_k| \in [11.0^\circ, 15.0^\circ]$, $w_k \in [0.32, 0.38]\,\text{s}$) yielding sharp velocity spikes ($\sim 18$--$27\,\text{deg/s}$).
+\end{itemize}
+To simulate a degraded 10\,Hz sensor (1201 base timestamps), we retain endpoints to avoid polynomial extrapolation, randomly drop a fraction $d$ of interior samples (baseline $d=30\%$, leaving 841 observed points), and add Gaussian noise $\eta_i \sim \mathcal{N}(0, \sigma^2)$ (baseline $\sigma = 0.15^\circ$) using fixed seed \texttt{42}.
+
+% ==============================================================================
+\section{Numerical Programming Concepts and Methods}
+This project combines two core course algorithms (\textbf{Spline Interpolation} and \textbf{K-Means Clustering}) with three supporting NP concepts (\textbf{Numerical Differentiation}, \textbf{Vector Norms}, and \textbf{Floating-Point Stability}).
+
+\subsection{Natural Cubic Spline Interpolation via the Thomas Algorithm}
+High-degree global polynomial interpolation on nonuniform/equispaced grids suffers from the Runge phenomenon and exponential Lebesgue constant growth. We instead construct a piecewise cubic spline $s \in C^2[t_0, t_N]$ satisfying $s(t_i) = y_i$. Letting $h_i = t_{i+1} - t_i$ and $M_i = s''(t_i)$, enforcing $C^1$ slope continuity across interior nodes yields the tridiagonal system:
+\begin{equation}
+    \frac{h_{i-1}}{6} M_{i-1} + \frac{h_{i-1} + h_i}{3} M_i + \frac{h_i}{6} M_{i+1}
+    = \frac{y_{i+1} - y_i}{h_i} - \frac{y_i - y_{i-1}}{h_{i-1}}, \quad i = 1,\dots,N-1,
+\end{equation}
+completed by natural boundary conditions $M_0 = M_N = 0$. Because the diagonal entries are strictly twice the sum of off-diagonal entries, the matrix is strictly diagonally dominant and nonsingular. We solve it in $O(N)$ operations without pivoting using our own implementation of the \textbf{Thomas algorithm} (forward elimination followed by backward substitution) and evaluate $s(t)$ on a uniform grid ($h = 0.05\,\text{s}$, 2401 points). For comparison, we also test Piecewise Linear interpolation ($C^0$, $O(h^2)$), monotone PCHIP ($C^1$, $O(h^2)$), and Not-a-Knot Cubic Splines.
+
+\subsection{Numerical Differentiation (Finite Differences)}
+On the reconstructed uniform grid $\hat{\theta}_j = s(t_j)$ with step $h = 0.05\,\text{s}$, we estimate steering rate $\hat{\theta}'(t_j)$ using three finite-difference stencils:
+\begin{align}
+    \text{Forward } O(h): \quad & D_+ \hat{\theta}_j = \frac{\hat{\theta}_{j+1} - \hat{\theta}_j}{h}, \\
+    \text{Central } O(h^2): \quad & D_0^{(2)} \hat{\theta}_j = \frac{\hat{\theta}_{j+1} - \hat{\theta}_{j-1}}{2h}, \\
+    \text{Central } O(h^4): \quad & D_0^{(4)} \hat{\theta}_j = \frac{-\hat{\theta}_{j+2} + 8\hat{\theta}_{j+1} - 8\hat{\theta}_{j-1} + \hat{\theta}_{j-2}}{12h}.
+\end{align}
+From Taylor expansion and round-off theory, the total error of central differences on a function perturbed by noise/round-off $\epsilon$ obeys $|\text{err}| \le M_3 h^2 / 6 + \epsilon / h$, achieving an optimal step size $h_{\text{opt}} = (3\epsilon / M_3)^{1/3}$. Shrinking $h$ below $h_{\text{opt}}$ degrades accuracy due to catastrophic cancellation.
+
+\subsection{Feature Extraction, Vector Norms, and K-Means Clustering}
+For each 5-second window $w \in \{1,\dots,24\}$, we summarize steering severity via two $L_\infty$ (max-norm) features:
+\begin{equation}
+    \mathbf{f}_w = \Big(\,\|\hat{\theta}|_w\|_\infty,\;\; \|\hat{\theta}'|_w\|_\infty\,\Big)
+    = \Big(\max_{t \in I_w} |\hat{\theta}(t)|,\;\; \max_{t \in I_w} |\hat{\theta}'(t)|\Big).
+\end{equation}
+Features are z-score standardized so neither coordinate dominates distance calculations. We implement $K$-Means ($k=3$, 20 deterministic restarts) from scratch, iteratively alternating the Partition step ($c_w = \arg\min_j \|\mathbf{f}_w - \mathbf{z}_j\|_p$) and Update step ($\mathbf{z}_j = \frac{1}{|C_j|}\sum_{w\in C_j}\mathbf{f}_w$) to minimize $J = \sum_w \|\mathbf{f}_w - \mathbf{z}_{c_w}\|_p$ under both Euclidean ($L_2$) and Manhattan ($L_1$) norms. To evaluate global reconstruction accuracy against ground truth $\mathbf{u}$, we report relative $L_2$ and absolute $L_\infty$ errors:
+\begin{equation}
+    E_{2,\text{rel}} = \frac{\|\hat{\mathbf{u}} - \mathbf{u}\|_2}{\|\mathbf{u}\|_2}, \qquad
+    E_{\infty,\text{abs}} = \|\hat{\mathbf{u}} - \mathbf{u}\|_\infty.
+\end{equation}
+
+% ==============================================================================
+\section{Baseline Results and Verification}
+
+\subsection{Spline Verification and Interpolation Comparison}
+First, we validated our custom Thomas-algorithm Natural Cubic Spline against \texttt{scipy.interpolate.CubicSpline(..., bc\_type='natural')} across all 2401 evaluation points. The maximum discrepancy was:
+\[
+    \|s_{\text{custom}} - s_{\text{scipy}}\|_\infty = 3.553 \times 10^{-15}\text{ deg},
+\]
+confirming exact agreement up to IEEE-754 \texttt{float64} machine precision ($\varepsilon \approx 2.22 \times 10^{-16}$).
+
+Table~\ref{tab:baseline_interp} compares the four interpolants on the baseline sparse noisy dataset ($30\%$ dropout, $\sigma = 0.15^\circ$), and Figure~\ref{fig:recon} illustrates the full drive and a zoomed drowsy micro-correction. Notably, the cubic splines cut the worst-case peak error ($L_\infty$) by more than half compared to Piecewise Linear ($0.655^\circ$ vs.\ $1.519^\circ$) because linear segments clip sharp peaks (visible at $t \approx 82.5\,\text{s}$ and $87.5\,\text{s}$ in Figure~\ref{fig:recon}). Conversely, Piecewise Linear and PCHIP show marginally smaller global $L_2$ errors ($0.0234$--$0.0241$ vs.\ $0.0254$) because cubic splines slightly overshoot noisy samples in flat regions.
+
+\begin{table}[H]
+\centering
+\caption{Baseline interpolation accuracy ($30\%$ packet dropout, $\sigma = 0.15^\circ$, $h = 0.05\,\text{s}$).}
+\label{tab:baseline_interp}
+\begin{tabular}{lcc}
+\toprule
+Interpolation Method & Relative $L_2$ Error & Absolute $L_\infty$ Error (deg) \\
+\midrule
+Piecewise Linear & 0.02407 & 1.51852 \\
+PCHIP (Monotone) & \textbf{0.02343} & 1.15165 \\
+Natural Cubic Spline (Thomas) & 0.02543 & \textbf{0.65464} \\
+Not-a-Knot Cubic Spline & 0.02546 & \textbf{0.65464} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{p1_np_beradze_luka_fig1_reconstruction.png}
+    \caption{Top: Reconstructed 120-second steering trajectory across all three driving regimes. Bottom: Zoomed view of drowsy micro-corrections (81--89\,s), showing cubic splines tracking sharp peaks more accurately than piecewise linear interpolation.}
+    \label{fig:recon}
+\end{figure}
+
+\subsection{Numerical Differentiation of Steering Rate}
+Table~\ref{tab:baseline_fd} and Figure~\ref{fig:diff} present the accuracy of finite-difference velocity estimates computed from the reconstructed Natural Cubic Spline. Two key numerical findings emerge:
+\begin{enumerate}
+    \item \textbf{Noise Amplification:} While angle reconstruction has only $2.54\%$ relative $L_2$ error, differentiating increases relative $L_2$ error by roughly $10\times$ (to $25.87\%$) because differentiation amplifies the $\sigma = 0.15^\circ$ sensor noise by a factor of $O(1/h)$.
+    \item \textbf{2nd-Order vs.\ 4th-Order Stencil under Noise:} Remarkably, 2nd-order Central FD ($E_{2,\text{rel}} = 0.25873$) outperforms 4th-order Central FD ($E_{2,\text{rel}} = 0.28976$). Although $D_0^{(4)}$ has smaller truncation error $O(h^4)$ on exact data, its larger absolute stencil weights ($\frac{1+8+8+1}{12} = 1.5$ vs.\ $\frac{1+1}{2} = 1.0$) amplify input noise by $50\%$ more. Thus, $D_0^{(2)}$ is the superior choice for noisy sensor streams.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Steering rate $d\theta/dt$ accuracy on the baseline spline ($h = 0.05\,\text{s}$, $\sigma = 0.15^\circ$).}
+\label{tab:baseline_fd}
+\begin{tabular}{lcc}
+\toprule
+Finite Difference Formula & Relative $L_2$ Error & Absolute $L_\infty$ Error (deg/s) \\
+\midrule
+Forward FD $O(h)$ & 0.29791 & 7.95384 \\
+Central FD $O(h^2)$ & \textbf{0.25873} & \textbf{7.03685} \\
+Central FD $O(h^4)$ & 0.28976 & 8.10062 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\textwidth]{p1_np_beradze_luka_fig2_differentiation.png}
+    \caption{Top: Reconstructed steering angular velocity via Central FD $O(h^2)$ vs.\ exact analytical rate. Bottom: Pointwise absolute derivative error comparing Forward $O(h)$ and Central $O(h^2)$ stencils.}
+    \label{fig:diff}
+\end{figure}
+
+\subsection{K-Means Driving Regime Classification}
+Using the $L_\infty$ window features from our Natural Cubic Spline and Central FD $O(h^2)$ rate, both $L_2$-norm ($J = 8.9312$) and $L_1$-norm ($J = 11.2914$) $K$-Means achieved \textbf{95.83\% accuracy (23/24 windows)}—including \textbf{100\% recall (8/8)} on all drowsy/erratic windows (Table~\ref{tab:kmeans} and Figure~\ref{fig:kmeans}).
+
+Inspection of the single misclassified window (blue square at angle $\approx 9.0^\circ$, rate $\approx 6.8\,\text{deg/s}$ in Figure~\ref{fig:kmeans}) reveals a physical boundary effect rather than an algorithmic failure: window 7 spans $t \in [35, 40]\,\text{s}$, where the broad left tail of the first normal turn centered at $t = 42.5\,\text{s}$ ($w = 2.0\,\text{s}$) already elevates the steering angle to $\sim 9^\circ$ before $t = 40\,\text{s}$, placing it legitimately closer to the Normal Turning centroid.
+
+\begin{table}[H]
+\centering
+\caption{Baseline $K$-Means clustering summary (24 windows $\times$ 5\,s, $L_2$ norm, Accuracy = 95.83\%).}
+\label{tab:kmeans}
+\begin{tabular}{lccc}
+\toprule
+Identified Driving Regime & Mean Max $|\theta|$ (deg) & Mean Max $|\theta'|$ (deg/s) & Assigned Windows \\
+\midrule
+Cruising (Regime 0) & 2.01 & 4.51 & 7 \\
+Normal Turning (Regime 1) & 13.43 & 10.59 & 9 \\
+Drowsy / Erratic (Regime 2) & 12.80 & 22.92 & 8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.72\textwidth]{p1_np_beradze_luka_fig3_clustering.png}
+    \caption{$K$-Means clustering in 2D feature space ($\|\theta\|_\infty$ vs.\ $\|\theta'\|_\infty$). Drowsy/erratic windows separate cleanly along the vertical steering-rate axis.}
+    \label{fig:kmeans}
+\end{figure}
+
+% ==============================================================================
+\section{Quantitative Error and Sensitivity Analysis}
+To evaluate numerical stability, we systematically perturbed three system parameters: packet dropout rate, step size $h$ with floating-point precision (\texttt{float64} vs.\ \texttt{float32}), and sensor noise $\sigma$. Results are summarized in Tables~\ref{tab:dropout}--\ref{tab:noise} and visualized together in Figure~\ref{fig:sens}.
+
+\subsection{Study 1: Packet Dropout (Sparsity) Sensitivity}
+Removing sensor noise ($\sigma = 0$) isolates pure interpolation truncation error across dropout levels from $0\%$ to $60\%$ (Table~\ref{tab:dropout}, Figure~\ref{fig:sens}a). At $0\%$ dropout, the Natural Cubic Spline ($O(h^4)$) achieves a relative $L_2$ error of $1.4 \times 10^{-5}$—nearly \textbf{180$\times$ more accurate} than Piecewise Linear ($2.50 \times 10^{-3}$) and \textbf{33$\times$ more accurate} than PCHIP ($4.69 \times 10^{-4}$). Even at $30\%$ dropout, Natural Spline maintains $0.14\%$ error ($9.3\times$ better than Linear). Above $50\%$ dropout, large random gaps spanning entire narrow drowsy pulses ($w \approx 0.35\,\text{s}$) degrade all interpolants rapidly.
+
+\begin{table}[H]
+\centering
+\caption{Study 1: Noise-free relative $L_2$ reconstruction error vs.\ packet dropout rate.}
+\label{tab:dropout}
+\begin{tabular}{lccccccc}
+\toprule
+Method $\backslash$ Dropout & 0\% & 10\% & 20\% & 30\% & 40\% & 50\% & 60\% \\
+\midrule
+Piecewise Linear & 0.002502 & 0.004202 & 0.009885 & 0.013051 & 0.041350 & 0.028841 & 0.099236 \\
+PCHIP (Monotone) & 0.000469 & 0.001000 & 0.005631 & 0.007057 & 0.036071 & 0.018656 & 0.093092 \\
+Natural Cubic Spline & \textbf{0.000014} & \textbf{0.000114} & \textbf{0.000529} & \textbf{0.001396} & \textbf{0.008978} & \textbf{0.012486} & \textbf{0.045388} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Study 2: Step Size $h$ and Floating-Point Precision (\texttt{float64} vs.\ \texttt{float32})}
+Evaluating the derivative directly on $\theta(t)$ at $t_0 = 82.2\,\text{s}$ (exact rate $\theta'(82.2) = 21.152161\,\text{deg/s}$) across $h \in [10^{-7}, 10^{-1}]\,\text{s}$ reveals the classic V-shaped trade-off between truncation error and round-off error (Figure~\ref{fig:sens}b):
+\begin{itemize}
+    \item \textbf{\texttt{float64} ($\varepsilon \approx 2.22\times 10^{-16}$):} Central FD reaches optimal step $h_{\text{opt}} = 1.00 \times 10^{-5}\,\text{s}$ with minimum error $4.684 \times 10^{-10}\,\text{deg/s}$, consistent with the theoretical scaling $h_{\text{opt}} \sim \varepsilon^{1/3}$.
+    \item \textbf{\texttt{float32} ($\varepsilon \approx 1.19\times 10^{-7}$):} Central FD hits its floor three orders of magnitude earlier at $h_{\text{opt}} = 1.00 \times 10^{-2}\,\text{s}$ with minimum error $1.452 \times 10^{-3}\,\text{deg/s}$. For $h \le 10^{-5}\,\text{s}$, $t_0 + h$ rounds identically to $t_0$ in single precision, causing total catastrophic cancellation ($100\%$ error, $\approx 21.15\,\text{deg/s}$).
+    \item \textbf{Thomas Solver Stability:} Running the entire tridiagonal spline solve in \texttt{float32} vs.\ \texttt{float64} produces a relative $L_2$ difference of only $2.655 \times 10^{-6}$, confirming that the strictly diagonally dominant tridiagonal system is very well-conditioned.
+\end{itemize}
+
+\subsection{Study 3: Sensor Noise Perturbation on Full Pipeline}
+Table~\ref{tab:noise} and Figure~\ref{fig:sens}c quantify how increasing sensor noise $\sigma$ (at fixed $30\%$ dropout) propagates through the pipeline. Both angle and rate errors scale linearly with $\sigma$, with the derivative error consistently $\sim 10\times$ larger than the angle error. Crucially, $K$-Means classification remains completely robust at \textbf{95.8\% accuracy} up to $\sigma = 0.30^\circ$ (even when rate error reaches $51.7\%$), because drowsy micro-corrections ($\sim 23\,\text{deg/s}$) still tower over normal turns. Beyond $\sigma = 0.50^\circ$, noise-induced false spikes in $d\theta/dt$ overwhelm the cruising and turning windows, causing clustering accuracy to drop to $70.8\%$ at $\sigma = 0.80^\circ$ and collapse to $29.2\%$ at $\sigma = 1.20^\circ$.
+
+\begin{table}[H]
+\centering
+\caption{Study 3: Pipeline error and $K$-Means accuracy vs.\ Gaussian sensor noise $\sigma$ (30\% dropout).}
+\label{tab:noise}
+\begin{tabular}{lccccccc}
+\toprule
+Noise $\sigma$ (deg) & 0.00 & 0.05 & 0.15 & 0.30 & 0.50 & 0.80 & 1.20 \\
+\midrule
+Angle Relative $L_2$ Error & 0.00140 & 0.00863 & 0.02543 & 0.05074 & 0.08449 & 0.13513 & 0.20265 \\
+Rate Relative $L_2$ Error & 0.01483 & 0.08740 & 0.25873 & 0.51678 & 0.86104 & 1.37751 & 2.06618 \\
+$K$-Means Accuracy (\%) & 95.8 & 95.8 & 95.8 & 95.8 & 87.5 & 70.8 & 29.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{p1_np_beradze_luka_fig4_sensitivity.png}
+    \caption{Quantitative sensitivity studies: (a) Sparsity error scaling, (b) Step-size $h$ and \texttt{float64}/\texttt{float32} precision trade-off, and (c) Sensor noise propagation into angle error, rate error, and clustering accuracy.}
+    \label{fig:sens}
+\end{figure}
+
+% ==============================================================================
+\section{Conclusions}
+We demonstrated an end-to-end numerical pipeline for detecting drowsy and erratic driving from sparse steering-wheel telemetry. Our $O(n)$ Thomas-algorithm Natural Cubic Spline reconstructs sharp steering peaks with $2.3\times$ lower $L_\infty$ error than piecewise linear interpolation and agrees with \texttt{scipy} to $3.55 \times 10^{-15}\,\text{deg}$. On noisy reconstructed splines, 2nd-order Central Finite Differences outperform 4th-order stencils due to lower noise amplification, enabling $K$-Means clustering to classify driving regimes with $95.83\%$ accuracy (and $100\%$ drowsy detection) up to $\sigma = 0.30^\circ$ noise. For noisier sensors ($\sigma > 0.50^\circ$), pre-smoothing (e.g., a Gaussian low-pass filter or smoothing spline) before differentiation would be required to prevent clustering breakdown.
+
+% ==============================================================================
+\section{AI Usage and Transparency}
+\begin{itemize}
+    \item \textbf{AI Tools Used:} Google Gemini (large language model assistant).
+    \item \textbf{AI-Assisted Tasks:} Brainstorming an original automotive time-series problem without peer overlap; structuring the Python implementation of the Thomas-algorithm Natural Cubic Spline, finite-difference stencils, NumPy $K$-Means solver, and Matplotlib figures; drafting and formatting the LaTeX report structure.
+    \item \textbf{Review, Validation, and Modification:} All AI-generated mathematics and code were independently executed and verified locally on Python (runtime $2.19\,\text{s}$, fixed seed \texttt{42}). Specifically: (1) the custom Thomas-algorithm spline was verified numerically against \texttt{scipy.interpolate.CubicSpline} ($\max$ error $3.553 \times 10^{-15}$); (2) the 4th-order central finite-difference stencil signs were verified via Taylor series expansion; (3) all numerical tables and text claims in this report were cross-checked directly against \texttt{p1\_np\_beradze\_luka\_results\_log.txt} and the generated plots.
+    \item \textbf{Limitations and Risks Identified:} AI-assisted numerical code carries risks of subtle sign errors in higher-order finite-difference stencils, indexing bugs in piecewise spline interval lookup, or unverified claims if plots are not inspected. Additionally, synthetic Gaussian pulses represent an idealized model of drowsy driving; real-world deployment would require validation on physical CAN-bus logs and pre-smoothing under high-noise regimes.
+\end{itemize}
+
+\vspace{0.8em}
+\noindent\fbox{%
+\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{%
+\textbf{Academic Integrity Declaration:} \\
+\textit{``I declare that I have read and understand all the material I have submitted, including any supplementary documents.''} \\[0.4em]
+\textbf{Name:} Luka Beradze \hfill \textbf{Date:} \today
+}%
+}
+
+\end{document}
